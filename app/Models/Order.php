@@ -21,6 +21,11 @@ class Order extends Model
         'remainingweight',
         'notes',
         'status',
+        'basic_rate',
+        'size_rate_adjustment',
+        'gauge_rate_adjustment',
+        'final_rate',
+        'tax_percent',
     ];
 
     protected $casts = [

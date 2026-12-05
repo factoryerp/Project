@@ -72,9 +72,13 @@
                                     <th>Party</th>
                                     <th>Quality</th>
                                     <th>Size</th>
+                                    <th>Gauge</th>
                                     <th>Quantity</th>
                                     <th>Weight</th>
                                     <th>Unit Weight</th>
+                                    <th>Rate / kg</th>
+                                    <th>Amount</th>
+                                    <th>Tax</th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -85,18 +89,25 @@
                                     <td>{{ $bill->party->name }}</td>
                                     <td>{{ $bill->quality }}</td>
                                     <td>{{ $bill->size }}</td>
+                                    <td>{{ $bill->gauge }}</td>
                                     <td>{{ $bill->quantity }}</td>
                                     <td>{{ $bill->weight }}</td>
                                     <td>{{ is_array($bill->stock_weights) ? implode(', ', $bill->stock_weights) : $bill->stock_weights }}</td>
+                                    <td>{{ number_format($bill->rate, 2) }}</td>
+                                    <td>{{ number_format($bill->amount, 2) }}</td>
+                                    <td>{{ number_format($bill->tax_amount, 2) }}</td>
                                 </tr>
                                 @endforeach
                             </tbody>
                             <tfoot>
                                 <tr>
-                                    <th colspan="5" class="text-end">Grand Total</th>
+                                    <th colspan="6" class="text-end">Grand Total</th>
                                     <th id="grand-total">{{ $bills->sum('quantity') }}</th>
                                     <th>{{ $bills->sum('weight') }}</th>
                                     <th></th>
+                                    <th></th>
+                                    <th>{{ number_format($bills->sum('amount'), 2) }}</th>
+                                    <th>{{ number_format($bills->sum('tax_amount'), 2) }}</th>
                                 </tr>
                             </tfoot>
                         </table>

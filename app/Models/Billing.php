@@ -22,11 +22,20 @@ class Billing extends Model
         'billing_date',
         'notes',
         'status',
+        'gauge',
+        'rate',
+        'amount',
+        'tax_percent',
+        'tax_amount',
+        'grand_total',
+        'freight_paid_by',
+        'transporter_copy',
     ];
     
     protected $casts = [
         'stock_ids' => 'array',  // Cast JSON to an array
         'stock_weights' => 'array', // Cast JSON to an array
+        'transporter_copy' => 'boolean',
     ];
 
     /**

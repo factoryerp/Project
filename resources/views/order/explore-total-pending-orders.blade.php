@@ -15,9 +15,12 @@
         <div class="col-lg-12 grid-margin stretch-card">
             <div class="card">
                 <div class="card-body overflow-auto">
-                    <h4 class="card-title">{{ $partyOrders[0]->party->name }} Orders List 
+                    <h4 class="card-title">{{ $party->name }} Orders List
                         <button onclick="exportTableToCSV('parties-pending-orders.csv')" class="btn btn-sm btn-success">Export Data</button>
                     </h4>
+                    @if(session('success'))<div class="alert alert-success">{{ session('success') }}</div>@endif
+                    @if($errors->any())<div class="alert alert-danger">{{ $errors->first() }}</div>@endif
+                    @if($partyOrders->isEmpty())<p>No pending orders for this party.</p>@endif
 
                     <form action="{{ route('place.orders.bulk') }}" method="post" onsubmit="disableSubmitButtonUntilLoad()">
                         @method('PUT')
@@ -26,15 +29,16 @@
                             <thead>
                                 <tr>
                                     <th>ID</th>
-                                    <th>Quality</th>
-                                    <th>Weight in KG</th>
-                                    <th>Sold in KG</th>
-                                    <th>Sold Quantity</th>
-                                    <th>Left in KG</th>
-                                    <th>KG in Stock</th>
-                                    <th>Select Weights</th>
-                                    <th>wCalc</th>
-                                    <th>Q</th>
+                                    <th>Product</th>
+                                    <th>Ordered kg</th>
+                                    <th>Dispatched kg</th>
+                                    <th>Dispatched bags</th>
+                                    <th>Pending kg</th>
+                                    <th>Available kg</th>
+                                    <th>Select bags</th>
+                                    <th>Selected kg</th>
+                                    <th>Selected bags</th>
+                                    <th>Rate / kg</th>
                                     <th>Status</th>
                                     <th>Since</th>
                                     <th>Notes</th>
@@ -46,23 +50,24 @@
                                 <tr>
                                     <td>{{ $order->id }}</td>
                                     <td>{{ $order->product->quality }} {{ $order->product->size }} {{ $order->product->gauge }}</td>
-                                    <td>{{ $order->weight }}</td>
-                                    <td>{{ $order->soldweight }}</td>
-                                    <td class="text-wrap">{{ $order->soldquantity }} ➡ {{ is_array($order->soldedstock_weights) ? implode(', ', $order->soldedstock_weights) : $order->soldedstock_weights }}</td>
-                                    <td>{{ $order->remainingweight }}</td>
-                                    <td>{{ $order->stockWeight }}</td>
+                                    <td>{{ number_format($order->weight, 2) }}</td>
+                                    <td>{{ number_format($order->soldweight, 2) }}</td>
+                                    <td>{{ $order->soldquantity }}</td>
+                                    <td>{{ number_format($order->remainingweight, 2) }}</td>
+                                    <td>{{ number_format($order->stockWeight, 2) }}</td>
                                     <td>
                                         <!-- Hidden input for order ID -->
                                         <input type="hidden" name="orders[{{ $loop->index }}][id]" value="{{ $order->id }}" />
                                         <!-- Select for weight IDs -->
                                         <select onchange="calculateTotalWeight(this)" name="orders[{{ $loop->index }}][weight_ids][]" class="js-example-basic-multiple" multiple="multiple" style="width:100%">
                                             @foreach($order->product->stocks as $stock)
-                                            <option value="{{ $stock->id }}">{{ $stock->weight }} KG</option>
+                                            <option value="{{ $stock->id }}" data-weight="{{ $stock->weight }}">{{ number_format($stock->weight, 2) }} kg</option>
                                             @endforeach
                                         </select>
                                     </td>
-                                    <td class="total-weight-cell">0 KG</td>
+                                    <td class="total-weight-cell">0.00 kg</td>
                                     <td class="total-quantity-cell">0</td>
+                                    <td>Rs {{ number_format($order->final_rate, 2) }}</td>
                                     <td>
                                         <label class="text-capitalize text-dark fw-bold badge {{ $order->status === 'pending' ? 'badge-danger' : ($order->status === 'inprogress' ? 'badge-warning' : 'badge-success') }}">
                                             {{ $order->status }}
@@ -85,12 +90,12 @@
 <script>
     function calculateTotalWeight(selectElement) {
     const selectedOptions = Array.from(selectElement.selectedOptions);
-    const totalWeight = selectedOptions.reduce((total, option) => total + parseFloat(option.innerText), 0);
+    const totalWeight = selectedOptions.reduce((total, option) => total + parseFloat(option.dataset.weight), 0);
     const weightCell = selectElement.closest('tr').querySelector('.total-weight-cell');
-    weightCell.innerText = totalWeight + ' KG'; // Adjust to the relevant column class or ID
+    weightCell.innerText = totalWeight.toFixed(2) + ' kg';
 
     const quantityCell = selectElement.closest('tr').querySelector('.total-quantity-cell');
-    quantityCell.innerText = selectedOptions.length + ' Quantity'; // Adjust to the relevant column class or ID
+    quantityCell.innerText = selectedOptions.length;
 }
 
 // Attach the event listener to all select elements

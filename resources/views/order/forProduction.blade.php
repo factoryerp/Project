@@ -25,7 +25,7 @@
                 <th>Quality</th>
                 <th>size</th>
                 <th>Guage</th>
-                <th>Production</th>
+                <th>Production kg</th>
               </tr>
             </thead>
             <tbody>

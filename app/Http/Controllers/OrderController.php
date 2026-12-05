@@ -7,20 +7,23 @@ use App\Models\Party;
 use App\Models\Product;
 use App\Models\Order;
 use App\Models\Stock;
-use Illuminate\Contracts\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
-
-use function PHPSTORM_META\map;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class OrderController extends Controller
 {
     //
     public function createOrder()
     {
-        $parties = Party::all(); $products = Product::all();
+        $parties = Party::orderBy('name')->get();
+        $products = Product::orderBy('quality')->orderBy('size')->orderBy('gauge')->get();
+        $recentOrders = Order::with(['party', 'product'])
+            ->whereDate('created_at', today())
+            ->latest()
+            ->get();
 
-        // Return the view with the retrieved data
-        return view('order.create-order', compact('parties', 'products'));
+        return view('order.create-order', compact('parties', 'products', 'recentOrders'));
     }
 
     public function storeOrder(Request $request)
@@ -29,9 +32,23 @@ class OrderController extends Controller
         $validated = $request->validate([
             'party_id' => 'required|integer|exists:parties,id',
             'product_id' => 'required|integer|exists:products,id',
-            'weight' => 'required|numeric|min:0', // Ensure each weight is a positive number
-            'notes' => 'nullable|string|max:255', // Optional notes field with a max length of 255 characters
+            'weight' => 'required|numeric|min:0.01',
+            'basic_rate' => 'required|numeric|min:0|max:999999.99',
+            'tax_percent' => 'nullable|numeric|between:0,100',
+            'notes' => 'nullable|string|max:500',
         ]);
+
+        $party = Party::findOrFail($validated['party_id']);
+        $product = Product::findOrFail($validated['product_id']);
+        $sizeAdjustment = $party->sizeRateAdjustment($product->size);
+        $gaugeAdjustment = $party->gaugeRateAdjustment($product->gauge);
+        $finalRate = round((float) $validated['basic_rate'] + $sizeAdjustment + $gaugeAdjustment, 2);
+
+        if ($finalRate < 0) {
+            throw ValidationException::withMessages([
+                'basic_rate' => 'The configured adjustments cannot produce a negative final rate.',
+            ]);
+        }
 
         // Check for previous orders that are not completed
         $previousOrder = Order::where('product_id', $validated['product_id'])
@@ -46,11 +63,25 @@ class OrderController extends Controller
             $order->product_id = $validated['product_id'];
             $order->weight = $validated['weight'];
             $order->remainingweight = $validated['weight'];
-            $order->notes = $request->notes ?? null;
+            $order->basic_rate = $validated['basic_rate'];
+            $order->size_rate_adjustment = $sizeAdjustment;
+            $order->gauge_rate_adjustment = $gaugeAdjustment;
+            $order->final_rate = $finalRate;
+            $order->tax_percent = $validated['tax_percent'] ?? 0;
+            $order->notes = $validated['notes'] ?? null;
             $order->save();
+            $order->load(['party', 'product']);
 
-            // Return success response
-            return response()->json(['message' => 'Order created successfully', 'order' => $order], 201);
+            return response()->json([
+                'message' => 'Order created successfully',
+                'order' => $order,
+                'rate_breakdown' => [
+                    'basic_rate' => (float) $order->basic_rate,
+                    'size_adjustment' => (float) $order->size_rate_adjustment,
+                    'gauge_adjustment' => (float) $order->gauge_rate_adjustment,
+                    'final_rate' => (float) $order->final_rate,
+                ],
+            ], 201);
         } else {
             // Handle case where there is an existing order that is not completed
             return response()->json(['message' => 'Previous order found for this product that is not completed.'], 400);
@@ -61,10 +92,10 @@ class OrderController extends Controller
     {
 
         $parties = Party::whereHas('orders', function ($query) {
-            $query->where('status', '!=', 'completed');
+            $query->whereIn('status', ['pending', 'inprogress']);
         })
             ->with(['orders' => function ($query) {
-                $query->where('status', '!=', 'completed'); // Eager load only non-completed orders
+                $query->whereIn('status', ['pending', 'inprogress'])->latest();
             }])
             ->get();
 
@@ -72,7 +103,7 @@ class OrderController extends Controller
             $party->totalorders = $party->orders->count();
             $party->orderWeights = $party->orders->sum('weight');
             $party->soldweights = $party->orders->sum('soldweight');
-            $party->remainingweights = $party->orders->sum('weight') - $party->orders->sum('soldweight');
+            $party->remainingweights = $party->orders->sum('remainingweight');
             $party->soldquantity = $party->orders->sum('soldquantity');
         });
 
@@ -87,156 +118,121 @@ class OrderController extends Controller
             'party_id' => 'required|integer|exists:parties,id',
         ]);
 
-        // Fetch party and associated orders
-        $orders = Party::with(['orders' => function ($query) {
-            $query->where('status', '!=', 'completed');
-        }])->find($request->party_id);
+        $party = Party::with(['orders' => function ($query) {
+            $query->whereIn('status', ['pending', 'inprogress'])
+                ->with(['product.stocks'])
+                ->latest();
+        }])->findOrFail($validated['party_id']);
 
-        // Check if the party exists
-        if (!$orders) {
-            return redirect()->back()->withErrors(['party_id' => 'Party not found.']);
-        }
-
-        // Check if there are any pending orders
-        if ($orders->orders->isEmpty()) {
-            return view('order.explore-total-pending-orders', ['partyOrders' => collect()]);
-        }
-
-        // Map through the orders and calculate stock weight
-        $partyOrders = $orders->orders->map(function ($order) {
-
-            if (!$order->product) {
-                $order->stockWeight = 0;  // If product not found, set stockWeight to 0
-            } else {
-                $stockWeight = $order->product->stocks()->sum('weight');
-                $order->stockWeight = $stockWeight;
-            }
-
+        $partyOrders = $party->orders->map(function ($order) {
+            $order->stockWeight = (float) ($order->product?->stocks->sum('weight') ?? 0);
             return $order;
         });
 
-        // Return the view with partyOrders
-        return view('order.explore-total-pending-orders', compact(['partyOrders']));
+        return view('order.explore-total-pending-orders', compact('partyOrders', 'party'));
     }
 
     public function placeOrdersBulk(Request $request)
     {
-        // Validate the incoming request
-        // $request->validate([
-        //     'orders' => 'required|array',
-        //     'orders.*.id' => 'required|integer|exists:orders,id', // Ensure order IDs are valid
-        //     'orders.*.weight_ids' => 'required|array', // Ensure weight_ids is provided
-        //     'orders.*.weight_ids.*' => 'exists:stocks,id', // Ensure each weight ID exists in stocks
-        // ]);
-
-        
-        $request->validate([
-            'orders' => 'required|array',
-            'orders.*.id' => 'required|integer|exists:orders,id', // Ensure order IDs are valid
-            'orders.*.weight_ids' => 'nullable|array', // Only validate weight_ids if provided
-            'orders.*.weight_ids.*' => 'exists:stocks,id', // Ensure each weight ID exists in stocks if weight_ids is provided
+        $validated = $request->validate([
+            'orders' => 'required|array|min:1',
+            'orders.*.id' => 'required|integer|distinct|exists:orders,id',
+            'orders.*.weight_ids' => 'nullable|array',
+            'orders.*.weight_ids.*' => 'required|integer|distinct|exists:stocks,id',
         ]);
 
-        // Collect and filter orders
-        // $eachOrders = collect($request->input('orders'));
-        // Collect and filter orders to ignore those with empty weight_ids
-        $eachOrders = collect($request->input('orders'))->filter(function ($order) {
-            return !empty($order['weight_ids']);
-        });
-
-        $validateOrders = $eachOrders;
-
-        $validateOrders->each(function($order) {
-            // Find the order in the database
-            $dborder = Order::find($order['id']);
-
-            // Get the total weight from the stock table based on weight_ids
-            $gotWeight = Stock::whereIn('id', $order['weight_ids'])->sum('weight');
-
-            // Check if the total weight exceeds the remaining weight of the order
-            if($gotWeight > $dborder->remainingweight) {
-                // Send validation error
-                abort(403, 'Total weight exceeds the remaining allowed weight for order ID: ' . $dborder->id);
-            }
-
-            return $gotWeight; // Return the calculated weight for further processing if needed
-        });
-
-        // Get the last billing number
-        $lastBill = Billing::orderBy('id', 'desc')->first();
-        $lastBillNo = $lastBill ? $lastBill->bill_no + 1 : 1; // Start from 1 if there is no previous bill
-
-        // Process each order
-        foreach ($eachOrders as $inputOrder) {
-            // Find the order by ID
-            $order = Order::find($inputOrder['id']);
-
-            // Fetch stocks based on the provided weight_ids
-            $stocks = Stock::whereIn('id', $inputOrder['weight_ids'])->get();
-
-            // Initialize merged weights and IDs outside of the loop
-            $mergedWeights = $order->soldedstock_weights ?? [];
-            $mergedIDs = $order->soldedstock_ids ?? [];
-            $newWeights = [];
-            $newQuantity = 0;
-
-            $stocks->each(function ($stock) use (&$mergedWeights, &$mergedIDs, &$newWeights, &$newQuantity, $order) {
-                // Pluck the stock weight and ID
-                $stockWeight = $stock->weight;
-                $stockID = $stock->id;
-
-                // Merge weights and IDs
-                $mergedWeights[] = $stockWeight; // Store as an array
-                $mergedIDs[] = $stockID;
-
-                // Accumulate new weights
-                $newWeights[] = $stockWeight; // Store the weight in an array
-                $newQuantity++;
-
-                // Assign party and delete stock
-                $stock->assign_party = $order->party_id;
-                $stock->save();
-                $stock->delete();
-            });
-
-            // Update the order with the merged weights and IDs
-            $order->update([
-                'soldedstock_weights' => $mergedWeights,
-                'soldedstock_ids' => $mergedIDs,
-                'soldweight' => $order->soldweight + array_sum($newWeights), // Update soldweight
-                'remainingweight' => $order->weight - ($order->soldweight + array_sum($newWeights)),
-                'soldquantity' => $order->soldquantity + $newQuantity,
-            ]);
-
-            // Create billing record for the current order
-            $billingWeight = array_sum($newWeights); // Calculate total weight for billing
-            Billing::create([
-                'bill_no' => $lastBillNo,
-                'party_id' => $order->party_id,
-                'order_id' => $order->id,
-                'quality' => $order->product->quality,
-                'size' => $order->product->size,
-                'quantity' => $newQuantity,
-                'weight' => $billingWeight, // Assign the calculated weight
-                'stock_ids' => array_map('intval', $inputOrder['weight_ids']), // Ensure IDs are integers
-                'stock_weights' => array_map('floatval', $newWeights), // Ensure weights are floats
-                'billing_date' => now()->toDateString()
-            ]);
-
-            $order->refresh();
-
-            // Check if the order is complete
-            if ($order->weight === $order->soldweight) {
-                $order->status = 'completed';
-                $order->save(); // Save the updated status
-            }
-            else{
-                $order->status = 'inprogress';
-                $order->save(); // Save the updated status
-            }
+        $selectedOrders = collect($validated['orders'])->filter(fn ($row) => !empty($row['weight_ids']));
+        if ($selectedOrders->isEmpty()) {
+            throw ValidationException::withMessages(['orders' => 'Select at least one stock bag to dispatch.']);
         }
 
-        return to_route('billings')->with('message', 'Operation Executed Successfully!');
+        $allStockIds = $selectedOrders->flatMap(fn ($row) => $row['weight_ids'])->map(fn ($id) => (int) $id);
+        if ($allStockIds->count() !== $allStockIds->unique()->count()) {
+            throw ValidationException::withMessages(['orders' => 'A stock bag can only be selected once per dispatch.']);
+        }
+
+        $billNo = DB::transaction(function () use ($selectedOrders) {
+            $orders = Order::with(['party', 'product'])
+                ->whereIn('id', $selectedOrders->pluck('id'))
+                ->lockForUpdate()
+                ->get()
+                ->keyBy('id');
+
+            if ($orders->pluck('party_id')->unique()->count() !== 1) {
+                throw ValidationException::withMessages(['orders' => 'A memo can only contain orders for one party.']);
+            }
+
+            $billNo = ((int) Billing::max('bill_no')) + 1;
+
+            foreach ($selectedOrders as $inputOrder) {
+                $order = $orders->get($inputOrder['id']);
+                if (!$order || !in_array($order->status, ['pending', 'inprogress'], true)) {
+                    throw ValidationException::withMessages(['orders' => 'One of the selected orders is no longer pending.']);
+                }
+
+                $stockIds = array_map('intval', $inputOrder['weight_ids']);
+                $stocks = Stock::whereIn('id', $stockIds)
+                    ->where('product_id', $order->product_id)
+                    ->lockForUpdate()
+                    ->get();
+
+                if ($stocks->count() !== count($stockIds)) {
+                    throw ValidationException::withMessages(['orders' => 'A selected bag is unavailable or belongs to a different product.']);
+                }
+
+                $weights = $stocks->map(fn ($stock) => (float) $stock->weight)->all();
+                $dispatchWeight = round(array_sum($weights), 3);
+                if ($dispatchWeight > (float) $order->remainingweight + 0.00001) {
+                    throw ValidationException::withMessages(['orders' => "Selected bags exceed the pending weight for order {$order->id}."]);
+                }
+
+                foreach ($stocks as $stock) {
+                    $stock->assign_party = (string) $order->party_id;
+                    $stock->save();
+                    $stock->delete();
+                }
+
+                $soldWeight = (float) $order->soldweight + $dispatchWeight;
+                $remainingWeight = max(round((float) $order->remainingweight - $dispatchWeight, 3), 0);
+                $order->soldedstock_ids = array_merge($order->soldedstock_ids ?? [], $stockIds);
+                $order->soldedstock_weights = array_merge($order->soldedstock_weights ?? [], $weights);
+                $order->soldweight = $soldWeight;
+                $order->remainingweight = $remainingWeight;
+                $order->soldquantity = (int) $order->soldquantity + count($stockIds);
+                $order->status = $remainingWeight <= 0.00001 ? 'completed' : 'inprogress';
+                $order->save();
+
+                $rate = (float) $order->final_rate;
+                $amount = round($dispatchWeight * $rate, 2);
+                $taxPercent = (float) $order->tax_percent;
+                $taxAmount = round($amount * $taxPercent / 100, 2);
+
+                Billing::create([
+                    'bill_no' => $billNo,
+                    'party_id' => $order->party_id,
+                    'order_id' => $order->id,
+                    'quality' => $order->product->quality,
+                    'size' => $order->product->size,
+                    'gauge' => $order->product->gauge,
+                    'quantity' => count($stockIds),
+                    'weight' => $dispatchWeight,
+                    'stock_ids' => $stockIds,
+                    'stock_weights' => $weights,
+                    'billing_date' => now()->toDateString(),
+                    'rate' => $rate,
+                    'amount' => $amount,
+                    'tax_percent' => $taxPercent,
+                    'tax_amount' => $taxAmount,
+                    'grand_total' => $amount + $taxAmount,
+                    'freight_paid_by' => $order->party->freight_paid_by,
+                    'transporter_copy' => $order->party->transporter_copy,
+                ]);
+            }
+
+            return $billNo;
+        });
+
+        return to_route('billings.memo', $billNo)->with('message', 'Dispatch saved successfully.');
     }
 
     public function editOrder($id)
@@ -247,56 +243,51 @@ class OrderController extends Controller
 
     public function updateOrder(Request $request, $id)
     {
-        // Validate the incoming request
         $validated = $request->validate([
-            'product_id' => 'required|exists:products,id',
-            'remainingweight' => 'required|numeric|min:1',
-            'notes' => 'nullable|string',
-            'status' => 'required|String',
+            'product_id' => 'required|integer|exists:products,id',
+            'remainingweight' => 'required|numeric|min:0',
+            'notes' => 'nullable|string|max:500',
+            'status' => 'required|in:pending,inprogress,completed,cancelled',
         ]);
 
-        // Find the order by ID or fail if it doesn't exist
         $order = Order::findOrFail($id);
+        $remainingWeight = (float) $validated['remainingweight'];
 
-        // Check if order exist with the same product_id & order_id and not completed
-        $previousOrder = Order::where('product_id', $validated['product_id'])
-        ->where('status', '!=', 'completed')
-        ->where('id', '=', $id)
-        ->exists(); // Use exists() to get a boolean
-        
-        if ($previousOrder) {
-            // Adjust remaining weight and total weight based on the new value
-
-            $weightDifference = $request->remainingweight - $order->remainingweight;
-
-            if ($weightDifference > 0) {
-                // Increase remaining weight and add the difference to the weight
-                $order->remainingweight = $request->remainingweight;
-                $order->weight += $weightDifference;
-            } elseif ($weightDifference < 0) {
-                // Decrease remaining weight and subtract the difference from the weight
-                $order->remainingweight = $request->remainingweight;
-                $order->weight += $weightDifference; // Since $weightDifference is negative, this will subtract
-            }
-
-            // Update product_id and notes
-            // $order->product_id = $request->product_id; // Fixed the typo here
-            $order->notes = $request->notes; // No need for ternary, nullable is handled by the request validation
-            $order->status = $request->status;
-
-            // Save the changes
-            $order->save();
-
-            // Use session flash message for success feedback
-            session()->flash('success', 'Order updated successfully.');
-
-            // Redirect to the pending orders page for the party
-            $url = route('explore_total.pending.orders', ['party_id' => $order->party_id]);
-            return redirect($url);
+        if ((float) $order->soldweight > 0 && (int) $validated['product_id'] !== (int) $order->product_id) {
+            throw ValidationException::withMessages([
+                'product_id' => 'Product cannot be changed after bags have been dispatched.',
+            ]);
         }
-       
-        // Handle case when the previous order exists
-        return redirect()->back()->withErrors('There is an active order with this product already.');
+
+        $product = Product::findOrFail($validated['product_id']);
+        $sizeAdjustment = $order->party->sizeRateAdjustment($product->size);
+        $gaugeAdjustment = $order->party->gaugeRateAdjustment($product->gauge);
+        $finalRate = round((float) $order->basic_rate + $sizeAdjustment + $gaugeAdjustment, 2);
+        if ($finalRate < 0) {
+            throw ValidationException::withMessages(['product_id' => 'The configured adjustments cannot produce a negative rate.']);
+        }
+
+        if ($validated['status'] === 'completed' && $remainingWeight > 0.00001) {
+            throw ValidationException::withMessages([
+                'status' => 'An order can only be completed when its pending weight is zero.',
+            ]);
+        }
+
+        $order->update([
+            'product_id' => $validated['product_id'],
+            'size_rate_adjustment' => $sizeAdjustment,
+            'gauge_rate_adjustment' => $gaugeAdjustment,
+            'final_rate' => $finalRate,
+            'remainingweight' => $remainingWeight,
+            'weight' => (float) $order->soldweight + $remainingWeight,
+            'notes' => $validated['notes'] ?? null,
+            'status' => $remainingWeight <= 0.00001 && $validated['status'] !== 'cancelled'
+                ? 'completed'
+                : $validated['status'],
+        ]);
+
+        return to_route('explore_total.pending.orders', ['party_id' => $order->party_id])
+            ->with('success', 'Order updated successfully.');
     }
 
     // In your OrderController.php
@@ -334,70 +325,41 @@ class OrderController extends Controller
     public function productWise()
     {
 
-        $products = Product::all();
-
-        $availableStock = $products->map(function ($product) {
-            // Calculate available quantity and weight
-            $availableQuantity = Stock::where('product_id', $product->id)->count(); // Count of matching items
-            $availableWeight = Stock::where('product_id', $product->id)->pluck('weight')->toArray();
-
-            $orderWeight = $product->orders()->pluck('weight')->toArray();
-            $orderWeight = array_sum($orderWeight);
-
-            if ($availableWeight >= $orderWeight) {
-                # code...
-                $production = 0;
-            } else {
-                # code...
-                $production = $orderWeight - $availableQuantity;
-            }
-
-
-            // Merge additional data into the order array
-            return array_merge($product->toArray(), [
-                "availableQuantity" => $availableQuantity,
-                "availableWeight" => array_sum($availableWeight),
-                "production" => $production,
-                "orderQuantity" => $orderWeight
-            ]);
-        });
+        $availableStock = $this->productionData();
 
         return view('order.productwise', compact('availableStock'));
     }
 
     public function forProduction()
     {
-
-        $products = Product::all();
-
-        $availableStock = $products->map(function ($product) {
-            // Calculate available quantity and weight
-            $availableQuantity = Stock::where('product_id', $product->id)->count(); // Count of matching items
-            $availableWeight = Stock::where('product_id', $product->id)->pluck('weight')->toArray();
-
-            $orderWeight = $product->orders()->pluck('remainingweight')->toArray();
-            $orderWeight = array_sum($orderWeight);
-
-            if ($availableWeight >= $orderWeight) {
-                # code...
-                $production = 0;
-            } else {
-                # code...
-                $production = $orderWeight - $availableWeight;
-            }
-
-
-            // Merge additional data into the order array
-            return array_merge($product->toArray(), [
-                "availableQuantity" => $availableQuantity,
-                "availableWeight" => array_sum($availableWeight),
-                "production" => $production,
-                "orderWeight" => $orderWeight
-            ]);
-        });
-
-        $availableStock = $availableStock->where('production', '>', 0);
+        $availableStock = $this->productionData()->where('production', '>', 0);
 
         return view('order.forProduction', compact('availableStock'));
+    }
+
+    private function productionData()
+    {
+        return Product::query()
+            ->withCount('stocks')
+            ->withSum('stocks', 'weight')
+            ->withSum(['orders as pending_weight_sum' => function ($query) {
+                $query->whereIn('status', ['pending', 'inprogress']);
+            }], 'remainingweight')
+            ->orderBy('quality')
+            ->orderBy('size')
+            ->orderBy('gauge')
+            ->get()
+            ->map(function (Product $product) {
+                $availableWeight = (float) ($product->stocks_sum_weight ?? 0);
+                $orderWeight = (float) ($product->pending_weight_sum ?? 0);
+
+                return array_merge($product->toArray(), [
+                    'availableQuantity' => (int) $product->stocks_count,
+                    'availableWeight' => $availableWeight,
+                    'production' => max($orderWeight - $availableWeight, 0),
+                    'orderWeight' => $orderWeight,
+                    'orderQuantity' => $orderWeight,
+                ]);
+            });
     }
 }

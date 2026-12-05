@@ -21,7 +21,7 @@ class StockController extends Controller
         // Validate the input
         $validated = $request->validate([
             'product_id' => 'required|exists:products,id', // Ensure the product exists
-            'weight' => 'required|numeric',
+            'weight' => 'required|numeric|min:0.01',
             'quantity' => 'required|integer|min:1',
         ]);
     
@@ -127,30 +127,21 @@ class StockController extends Controller
             'quality' => 'required',
         ]);
 
-        // Assuming you have already aggregated quantities by size as shown earlier
-        $qualityBySize = [];
+        $products = Product::where('quality', $validated['quality'])
+            ->with(['stocks' => fn ($query) => $query->orderBy('id')])
+            ->orderBy('size')
+            ->get();
 
-        // Get product IDs for the specified quality
-        $productIDs = Product::where('quality', $request->quality)->pluck('id');
+        $qualityBySize = $products->groupBy('size')->map(function ($sizeProducts, $size) use ($validated) {
+            $stocks = $sizeProducts->flatMap->stocks;
 
-        // Get products with their sizes and stocks
-        $products = Product::whereIn('id', $productIDs)->with(['stocks'])->get();
-
-        // Loop through each product to aggregate quantities and weights by size
-        foreach ($products as $product) {
-
-            $quantitySum = $product->stocks->sum('quantity'); // Sum quantities for this product
-            $weightSum = $product->stocks->sum('weight'); // Sum weights for this product
-
-            // Prepare the data structure
-            $qualityBySize[] = [
-                'id' => $product->id,
-                'quality' => $product->quality,
-                'size' => $product->size,
-                'quantity' => $quantitySum,
-                'weight' => $weightSum,
+            return [
+                'quality' => $validated['quality'],
+                'size' => (string) $size,
+                'quantity' => $stocks->sum('quantity'),
+                'weight' => (float) $stocks->sum('weight'),
             ];
-        }
+        })->values();
 
         // Return the data to the Blade view
         return view('stock.explore-qualities-total', compact('qualityBySize'));

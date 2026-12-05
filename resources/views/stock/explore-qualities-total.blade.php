@@ -16,9 +16,9 @@
         <div class="col-lg-12 grid-margin stretch-card">
             <div class="card">
                 <div class="card-body">
-                    <h4 class="card-title">{{ $qualityBySize[0]['quality'] }} quality available stock</h4>
+                    <h4 class="card-title">{{ $qualityBySize->first()['quality'] ?? request('quality') }} quality available stock by size</h4>
                     <p class="card-description"> 
-                        <button onclick="exportTableToCSV('<?php echo $qualityBySize[0]['quality'].'All '. date('d-M-Y'); ?>.csv')" class="btn btn-sm btn-dark">Export Data</button>
+                        <button onclick="exportTableToCSV('{{ request('quality') }}-size-totals-{{ date('d-M-Y') }}.csv')" class="btn btn-sm btn-dark">Export Data</button>
                         <a href="{{ url()->previous() }}" class="btn btn-sm btn-dark">Go Back 🔙</a>
                     </p>
                     <table id="myTable" class="table table-bordered">
@@ -28,7 +28,6 @@
                                 <th>Size</th>
                                 <th>Quantity</th>
                                 <th>Weight</th>
-                                <th>ExploreData</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -38,9 +37,11 @@
                                 <td>{{ $data['size'] }}</td>
                                 <td>{{ $data['quantity'] }}</td>
                                 <td>{{ $data['weight'] }}</td>
-                                <td><a href="{{ route('explore.product', $data['id'])}}" class="btn btn-sm btn-light">Display</a></td>
                             </tr>
                             @endforeach
+                            @if($qualityBySize->isEmpty())
+                                <tr><td colspan="4">No products found for this quality.</td></tr>
+                            @endif
                         </tbody>
                     </table>
                 </div>

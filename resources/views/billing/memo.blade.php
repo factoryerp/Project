@@ -296,8 +296,20 @@
         </div>
     </div>
 
-    <!-- <button id="printButton" style="background-color: wheat; padding: 5px; font-weight: bold; border: none; border-radius: 5px; cursor: pointer; margin-left: 20px;" class="print-button" onclick="window.print()">मेमो छापा</button> -->
-    <button id="printButton" style="background-color: wheat; padding: 5px; font-weight: bold; border: none; border-radius: 5px; cursor: pointer; margin-left: 20px;" class="print-button">मेमो छापा</button>
+    <section class="screen-actions print-button">
+        <h2>Dispatch documents</h2>
+        <a href="{{ route('billings.estimate', $billsWithTotalWeight[0]->bill_no) }}" target="_blank">Open detailed estimate</a>
+        <a href="{{ route('billings.transporter-copy', $billsWithTotalWeight[0]->bill_no) }}" target="_blank">Open transporter copy</a>
+        <button id="printButton" type="button">Print delivery memo</button>
+        <h3>Cancel a billed item</h3>
+        @foreach($billsWithTotalWeight as $bill)
+            <form action="{{ route('billing.cancel', $bill->id) }}" method="POST" onsubmit="return confirm('Cancel this billed item and return its bags to stock?');">
+                @csrf
+                <span>{{ $bill->quality }} / {{ $bill->size }} / {{ $bill->gauge }} · {{ $bill->quantity }} bags · {{ number_format($bill->weight, 2) }} kg</span>
+                <button type="submit">Cancel item</button>
+            </form>
+        @endforeach
+    </section>
     <script>
     async function updateToDispatched() {
         const bill_no = {{ $billsWithTotalWeight[0]->bill_no ?? 'null' }};
@@ -335,6 +347,12 @@
         window.print(); // Then print the document
     });
 </script>
+<style>
+    .screen-actions { max-width: 760px; margin: 20px auto; padding: 16px; background: #fff; border: 1px solid #adb5bd; font: 14px Arial, sans-serif; }
+    .screen-actions a, .screen-actions button { display: inline-block; margin: 4px; padding: 8px 12px; border: 0; background: #315a70; color: #fff; text-decoration: none; cursor: pointer; }
+    .screen-actions form { display: flex; justify-content: space-between; align-items: center; gap: 12px; border-top: 1px solid #ddd; padding: 8px 0; }
+    @media print { .screen-actions { display: none; } }
+</style>
 
 </body>
 

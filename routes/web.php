@@ -84,8 +84,12 @@ Route::middleware('auth')->group(function () {
 Route::middleware('auth')->group(function () {
     Route::get('/billings', [BillingController::class, 'allBillings'])->name('billings');   
     Route::get('/billings-memo/{bill_no}', [BillingController::class, 'billingsMemo'])->name('billings.memo');   
+    Route::get('/billings-memo/{bill_no}/estimate', [BillingController::class, 'estimate'])->name('billings.estimate');
+    Route::get('/billings-memo/{bill_no}/transporter-copy', [BillingController::class, 'transporterCopy'])->name('billings.transporter-copy');
+    Route::post('/billings-memo/{bill_no}/documents/{type}', [BillingController::class, 'saveDocumentImage'])->name('billings.documents.store');
+    Route::get('/billing-documents/{year}/{month}/{day}/{filename}', [BillingController::class, 'downloadDocument'])->name('billing.documents.download');
     Route::get('/billing/report', [BillingController::class, 'successBillingsReporting'])->name('billing.report');
-    Route::get('/billing/cancel/{id}', [BillingController::class, 'cancelOrder'])->name('billing.cancel');
+    Route::post('/billing/cancel/{id}', [BillingController::class, 'cancelOrder'])->name('billing.cancel');
     Route::patch('/api/billings/{bill_no}/complete-all', [BillingController::class, 'updateBills_status']);
     // Route::put('/billings/{id}/notes', [BillingController::class, 'addNotes'])->name('billings.notes');
     Route::put('/billings/notes', [BillingController::class, 'addNotes'])->name('billings.notes');

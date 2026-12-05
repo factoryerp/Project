@@ -41,7 +41,7 @@
                                 <th>Status</th>
                                 <th>Notes</th>
                                 <th>Generate</th>
-                                <th>orderCancelation</th>
+                                <th>Documents</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -63,14 +63,14 @@
                                         <button type="submit" class="btn btn-primary btn-sm">Update</button>
                                     </form>
                                 </td>
-                                <td>
-                                    <a href="{{ route('billings.memo', $bill->bill_no) }}" class="btn btn-sm btn-light" target="_blank">Display</a>
-                                </td>
-
-                                <td>
-                                    <a href="{{ route('billing.cancel', $bill->id) }}" 
-                                    onclick="return confirm('Are you sure you want to cancel this order?');"
-                                    class="btn btn-sm btn-danger">Cancel</a>
+                                <td class="d-flex flex-wrap gap-1">
+                                    @if($bill->status !== 'canceled')
+                                        <a href="{{ route('billings.memo', $bill->bill_no) }}" class="btn btn-sm btn-light" target="_blank">Memo</a>
+                                        <a href="{{ route('billings.estimate', $bill->bill_no) }}" class="btn btn-sm btn-outline-primary" target="_blank">Estimate</a>
+                                        <a href="{{ route('billings.transporter-copy', $bill->bill_no) }}" class="btn btn-sm btn-outline-secondary" target="_blank">Dummy Bill</a>
+                                    @else
+                                        Canceled
+                                    @endif
                                 </td>
                             </tr>
                             @endforeach
